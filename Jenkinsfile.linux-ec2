@@ -1,0 +1,213 @@
+pipeline {
+    agent any
+
+    environment {
+        // App EC2 connection
+        APP_EC2_USER = 'ubuntu'
+        APP_EC2_HOST = '34.230.23.103'
+        SSH_KEY      = credentials('app-ec2-ssh-key')  // stored in Jenkins credentials
+
+        // Publish output folders on Jenkins agent
+        WEB_PUBLISH = '/tmp/eshop-publish/web'
+        API_PUBLISH = '/tmp/eshop-publish/api'
+    }
+
+    stages {
+
+        stage('Checkout') {
+            steps {
+                // Jenkins pulls the latest code from GitHub
+                checkout scm
+                echo "Code checked out from branch: ${env.BRANCH_NAME}"
+            }
+        }
+
+        stage('Build & Publish Web') {
+            steps {
+                sh '''
+                    echo "Building Web app..."
+                    rm -rf ${WEB_PUBLISH}
+                    dotnet publish src/Web/Web.csproj \
+                        -c Release \
+                        -o ${WEB_PUBLISH}
+                '''
+            }
+        }
+
+        stage('Build & Publish API') {
+            steps {
+                sh '''
+                    echo "Building PublicApi..."
+                    rm -rf ${API_PUBLISH}
+                    dotnet publish src/PublicApi/PublicApi.csproj \
+                        -c Release \
+                        -o ${API_PUBLISH}
+                '''
+            }
+        }
+
+        stage('Update Config Files') {
+            steps {
+                // Update appsettings with production URLs before copying to server
+                sh '''
+                    echo "Updating appsettings.json with production URLs..."
+
+                    cat > ${WEB_PUBLISH}/appsettings.json << EOF
+{
+  "baseUrls": {
+    "apiBase": "https://api.learnwithvinay.in/api/",
+    "webBase": "https://learnwithvinay.in/"
+  },
+  "ConnectionStrings": {
+    "CatalogConnection": "Server=localhost,1433;Database=Microsoft.eShopOnWeb.CatalogDb;User Id=SA;Password=Pass@word1;TrustServerCertificate=True;",
+    "IdentityConnection": "Server=localhost,1433;Database=Microsoft.eShopOnWeb.Identity;User Id=SA;Password=Pass@word1;TrustServerCertificate=True;"
+  },
+  "CatalogBaseUrl": "",
+  "Logging": {
+    "IncludeScopes": false,
+    "LogLevel": {
+      "Default": "Warning",
+      "Microsoft": "Warning",
+      "System": "Warning"
+    },
+    "AllowedHosts": "*"
+  }
+}
+EOF
+
+                    cat > ${WEB_PUBLISH}/appsettings.Production.json << EOF
+{
+  "Kestrel": {
+    "Endpoints": {
+      "Http": {
+        "Url": "http://0.0.0.0:5001"
+      }
+    }
+  }
+}
+EOF
+
+                    cat > ${WEB_PUBLISH}/wwwroot/appsettings.json << EOF
+{
+  "baseUrls": {
+    "apiBase": "https://api.learnwithvinay.in/api/",
+    "webBase": "https://learnwithvinay.in/"
+  },
+  "Logging": {
+    "IncludeScopes": false,
+    "LogLevel": {
+      "Default": "Information",
+      "Microsoft": "Warning",
+      "System": "Warning"
+    }
+  }
+}
+EOF
+
+                    cat > ${API_PUBLISH}/appsettings.json << EOF
+{
+  "baseUrls": {
+    "apiBase": "https://api.learnwithvinay.in/api/",
+    "webBase": "https://learnwithvinay.in/"
+  },
+  "ConnectionStrings": {
+    "CatalogConnection": "Server=localhost,1433;Database=Microsoft.eShopOnWeb.CatalogDb;User Id=SA;Password=Pass@word1;TrustServerCertificate=True;",
+    "IdentityConnection": "Server=localhost,1433;Database=Microsoft.eShopOnWeb.Identity;User Id=SA;Password=Pass@word1;TrustServerCertificate=True;"
+  },
+  "CatalogBaseUrl": "",
+  "Logging": {
+    "IncludeScopes": false,
+    "LogLevel": {
+      "Default": "Warning",
+      "Microsoft": "Warning",
+      "System": "Warning"
+    },
+    "AllowedHosts": "*"
+  }
+}
+EOF
+
+                    cat > ${API_PUBLISH}/appsettings.Production.json << EOF
+{
+  "Kestrel": {
+    "Endpoints": {
+      "Http": {
+        "Url": "http://0.0.0.0:5099"
+      }
+    }
+  }
+}
+EOF
+                '''
+            }
+        }
+
+        stage('Deploy to EC2') {
+            steps {
+                sh '''
+                    echo "Copying files to App EC2..."
+
+                    # Copy Web app
+                    rsync -az --delete \
+                        -e "ssh -i ${SSH_KEY} -o StrictHostKeyChecking=no" \
+                        ${WEB_PUBLISH}/ \
+                        ${APP_EC2_USER}@${APP_EC2_HOST}:/home/ubuntu/publish/web/
+
+                    # Copy PublicApi
+                    rsync -az --delete \
+                        -e "ssh -i ${SSH_KEY} -o StrictHostKeyChecking=no" \
+                        ${API_PUBLISH}/ \
+                        ${APP_EC2_USER}@${APP_EC2_HOST}:/home/ubuntu/publish/api/
+
+                    echo "Files copied successfully"
+                '''
+            }
+        }
+
+        stage('Restart Services') {
+            steps {
+                sh '''
+                    echo "Restarting services on App EC2..."
+
+                    ssh -i ${SSH_KEY} \
+                        -o StrictHostKeyChecking=no \
+                        ${APP_EC2_USER}@${APP_EC2_HOST} \
+                        "sudo systemctl restart eshop-web eshop-api && echo Services restarted"
+                '''
+            }
+        }
+
+        stage('Health Check') {
+            steps {
+                sh '''
+                    echo "Waiting for apps to start..."
+                    sleep 15
+
+                    echo "Checking Web app..."
+                    WEB_STATUS=$(curl -s -o /dev/null -w "%{http_code}" https://learnwithvinay.in/)
+                    echo "Web status: ${WEB_STATUS}"
+
+                    echo "Checking API..."
+                    API_STATUS=$(curl -s -o /dev/null -w "%{http_code}" https://api.learnwithvinay.in/swagger/index.html)
+                    echo "API status: ${API_STATUS}"
+
+                    if [ "${WEB_STATUS}" != "200" ] || [ "${API_STATUS}" != "200" ]; then
+                        echo "Health check FAILED!"
+                        exit 1
+                    fi
+
+                    echo "Health check PASSED - deployment successful!"
+                '''
+            }
+        }
+    }
+
+    post {
+        success {
+            echo "Deployment to Linux EC2 completed successfully!"
+        }
+        failure {
+            echo "Deployment FAILED - check logs above"
+        }
+    }
+}
