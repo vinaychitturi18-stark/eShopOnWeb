@@ -1,9 +1,13 @@
-.dockerignore
-.env
-.git
-.gitignore
-.vs
-.vscode
-*/bin
-*/obj
-**/.toolstarget
+# Don't copy these into the Docker build context
+# Smaller build context = faster builds
+
+**/.git
+**/.gitignore
+**/bin
+**/obj
+**/.vs
+**/node_modules
+**/publish
+docker-compose*.yml
+**/*.md
+Jenkinsfile*

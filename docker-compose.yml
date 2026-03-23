@@ -1,0 +1,80 @@
+version: '3.8'
+
+# ============================================================
+# A "network" lets containers talk to each other by NAME
+# e.g. Web app can reach SQL Server using hostname "sqlserver"
+# Without this, containers are isolated from each other
+# ============================================================
+networks:
+  eshop-network:
+    driver: bridge
+
+services:
+
+  # ----------------------------------------------------------
+  # SQL SERVER
+  # Using official Microsoft image — no Dockerfile needed
+  # ----------------------------------------------------------
+  sqlserver:
+    image: mcr.microsoft.com/mssql/server:2022-latest
+    container_name: eshop-sqlserver
+    environment:
+      - ACCEPT_EULA=Y
+      - SA_PASSWORD=Pass@word1
+      - MSSQL_PID=Developer       # free Developer edition
+    ports:
+      - "1433:1433"               # expose to your Mac for tools like SSMS/DBeaver
+    networks:
+      - eshop-network
+    healthcheck:
+      # Check SQL Server is ready before starting Web/API
+      test: ["CMD", "/opt/mssql-tools18/bin/sqlcmd", "-S", "localhost",
+             "-U", "SA", "-P", "Pass@word1", "-Q", "SELECT 1", "-No"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  # ----------------------------------------------------------
+  # WEB APP
+  # Built from src/Web/Dockerfile
+  # ----------------------------------------------------------
+  web:
+    build:
+      context: .                  # build context = project root (where solution file is)
+      dockerfile: src/Web/Dockerfile
+    container_name: eshop-web
+    ports:
+      - "5001:80"                 # your Mac port 5001 → container port 80
+    environment:
+      # Override connection strings — use "sqlserver" hostname (container name)
+      - ConnectionStrings__CatalogConnection=Server=sqlserver,1433;Database=Microsoft.eShopOnWeb.CatalogDb;User Id=SA;Password=Pass@word1;TrustServerCertificate=True;
+      - ConnectionStrings__IdentityConnection=Server=sqlserver,1433;Database=Microsoft.eShopOnWeb.Identity;User Id=SA;Password=Pass@word1;TrustServerCertificate=True;
+      - baseUrls__apiBase=http://localhost:5099/api/
+      - baseUrls__webBase=http://localhost:5001/
+    depends_on:
+      sqlserver:
+        condition: service_healthy  # wait for SQL Server healthcheck to pass
+    networks:
+      - eshop-network
+
+  # ----------------------------------------------------------
+  # PUBLIC API
+  # Built from src/PublicApi/Dockerfile
+  # ----------------------------------------------------------
+  api:
+    build:
+      context: .
+      dockerfile: src/PublicApi/Dockerfile
+    container_name: eshop-api
+    ports:
+      - "5099:80"                 # your Mac port 5099 → container port 80
+    environment:
+      - ConnectionStrings__CatalogConnection=Server=sqlserver,1433;Database=Microsoft.eShopOnWeb.CatalogDb;User Id=SA;Password=Pass@word1;TrustServerCertificate=True;
+      - ConnectionStrings__IdentityConnection=Server=sqlserver,1433;Database=Microsoft.eShopOnWeb.Identity;User Id=SA;Password=Pass@word1;TrustServerCertificate=True;
+      - baseUrls__apiBase=http://localhost:5099/api/
+      - baseUrls__webBase=http://localhost:5001/
+    depends_on:
+      sqlserver:
+        condition: service_healthy
+    networks:
+      - eshop-network
