@@ -1,0 +1,36 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: api
+  namespace: eshop
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: api
+  template:
+    metadata:
+      labels:
+        app: api
+    spec:
+      containers:
+        - name: api
+          image: vinaylearnerman/eshop-api:latest
+          ports:
+            - containerPort: 80
+          env:
+            - name: ConnectionStrings__CatalogConnection
+              value: "Server=sqlserver,1433;Database=Microsoft.eShopOnWeb.CatalogDb;User Id=SA;Password=Pass@word1;TrustServerCertificate=True;"
+            - name: ConnectionStrings__IdentityConnection
+              value: "Server=sqlserver,1433;Database=Microsoft.eShopOnWeb.Identity;User Id=SA;Password=Pass@word1;TrustServerCertificate=True;"
+            - name: baseUrls__apiBase
+              value: "http://api.eshop.test/api/"
+            - name: baseUrls__webBase
+              value: "http://localhost:8080/"
+          resources:
+            requests:
+              memory: "256Mi"
+              cpu: "100m"
+            limits:
+              memory: "512Mi"
+              cpu: "500m"
